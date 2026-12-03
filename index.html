@@ -4,12 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Universal Tests</title>
+<meta name="description" content="Проходите тесты из JSON-файлов: свои и из общей базы.">
+<meta name="theme-color" content="#4f46e5">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M9 17l5 5 9-11' stroke='white' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preload" href="tests/index.json" as="fetch" crossorigin>
 <link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
 </head>
 <body>
 <header>
   <a href="#" id="home">Universal Tests</a>
-  <nav><a href="#">Тесты</a> · <a href="#docs">Как сделать тест</a></nav>
+  <nav><a href="#">Тесты</a><a href="#docs">Как сделать тест</a></nav>
 </header>
 
 <main id="app"></main>
@@ -35,7 +40,5 @@
     <li>Откройте Pull Request. После слияния тест появится в разделе «Общая база» для всех.</li>
   </ol>
 </template>
-
-<script src="app.js"></script>
 </body>
 </html>
