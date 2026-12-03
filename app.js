@@ -37,6 +37,9 @@ const reviewHtml = list => list.length ? `<ol class="review">${list.map(w => `<l
   <div class="ra bad">Ваш ответ: ${esc(w.yours)}</div><div class="ra ok">Правильно: ${esc(w.correct)}</div></li>`).join('')}</ol>`
   : '<div class="empty">Ошибок нет — все ответы верные.</div>';
 
+// Незаконченные прохождения: { 'run/<id>' | 'retry/<id>': { title, qs, n, score, wrong } }
+const setProgress = (key, val) => { const p = store.get('progress', {}); if (val) p[key] = val; else delete p[key]; store.set('progress', p); };
+
 let shared = [];
 async function loadShared() {
   try { shared = await (await fetch('tests/index.json')).json(); } catch { shared = []; }
@@ -46,10 +49,12 @@ function home() {
   const mine = store.get('myTests', []);
   const results = store.get('results', {});
   const mistakes = store.get('mistakes', {});
+  const progress = store.get('progress', {});
+  const runLabel = id => { const p = progress['run/' + id]; return p ? `Продолжить (${p.n}/${p.qs.length})` : 'Пройти'; };
   const res = id => results[id] ? ` · последний: <b>${results[id].score}/${results[id].total}</b>` : '';
   const card = (t, id, extra = '') => `<li class="card"><div class="t">${esc(t.title)}</div>
     <div class="muted">${t.count ?? '?'} вопр.${res(id)}</div>
-    <div class="actions"><button class="primary" data-run="${esc(id)}">Пройти</button>${mistakes[id] ? `<button data-mis="${esc(id)}">Ошибки (${mistakes[id].list.length})</button>` : ''}${extra}</div></li>`;
+    <div class="actions"><button class="primary" data-run="${esc(id)}">${runLabel(id)}</button>${mistakes[id] ? `<button data-mis="${esc(id)}">Ошибки (${mistakes[id].list.length})</button>` : ''}${extra}</div></li>`;
   app.innerHTML = `
     <h1>Тесты</h1>
     <div class="toolbar"><button class="primary" id="upload">Загрузить тест (.json)</button><input type="file" accept=".json,application/json" hidden id="file">
@@ -77,9 +82,9 @@ function home() {
     const i = +b.dataset.del;
     mine.splice(i, 1); store.set('myTests', mine);
     // id своих тестов — это индекс, поэтому сдвигаем сохранённые результаты и ошибки
-    for (const key of ['results', 'mistakes']) {
-      const o = store.get(key, {});
-      for (let j = i; j <= mine.length; j++) { if (o['my:' + (j + 1)]) o['my:' + j] = o['my:' + (j + 1)]; else delete o['my:' + j]; }
+    for (const [key, pre] of [['results', ''], ['mistakes', ''], ['progress', 'run/'], ['progress', 'retry/']]) {
+      const o = store.get(key, {}), k = j => pre + 'my:' + j;
+      for (let j = i; j <= mine.length; j++) { if (o[k(j + 1)]) o[k(j)] = o[k(j + 1)]; else delete o[k(j)]; }
       store.set(key, o);
     }
     home();
@@ -90,8 +95,11 @@ function home() {
 
 // retry = { title, items } — пройти заново только ошибки, без загрузки и без записи счёта
 async function run(id, retry) {
-  let title, raw;
-  if (retry) { title = retry.title; var qs = shuffle(retry.items); }
+  const pkey = (retry ? 'retry/' : 'run/') + id;
+  const saved = store.get('progress', {})[pkey];
+  let title, raw, qs;
+  if (saved) ({ title, qs } = saved);
+  else if (retry) { title = retry.title; qs = shuffle(retry.items); }
   else try {
     if (id.startsWith('my:')) ({ title, questions: raw } = store.get('myTests', [])[+id.slice(3)]);
     else {
@@ -100,11 +108,11 @@ async function run(id, retry) {
       raw = await (await fetch('tests/' + file)).json();
       title = shared.find(t => t.file === file)?.title || raw.title || file;
     }
-    var qs = shuffle(normalize(raw));
+    qs = shuffle(normalize(raw));
   } catch (e) { app.innerHTML = `<p class="err">Не удалось открыть тест: ${esc(e.message)}</p><a href="#">← назад</a>`; return; }
 
-  let n = 0, score = 0;
-  const wrong = [];
+  let n = saved?.n ?? 0, score = saved?.score ?? 0;
+  const wrong = saved?.wrong ?? [];
   const show = () => {
     if (n === qs.length) {
       if (!retry) {
@@ -112,6 +120,8 @@ async function run(id, retry) {
         results[id] = { score, total: qs.length, date: new Date().toISOString() };
         store.set('results', results);
       }
+      setProgress(pkey, null);
+      setProgress('retry/' + id, null);  // список ошибок сейчас поменяется, старый проход по ним неактуален
       // после полного теста — его ошибки; после прохода по ошибкам — то, что осталось неверным
       saveMistakes(id, title, wrong.map(w => ({ q: w.q, yours: w.yours, correct: w.correct, item: w.item })));
       app.innerHTML = `<div class="result"><div class="muted">${esc(title)}${retry ? ' · только ошибки' : ''}</div>
@@ -125,15 +135,22 @@ async function run(id, retry) {
       return;
     }
     const item = qs[n];
-    app.innerHTML = `<div class="quiz"><div class="muted">${esc(title)} · вопрос ${n + 1} из ${qs.length} · верно: ${score}</div>
+    app.innerHTML = `<div class="quiz"><div class="toolbar muted"><span>${esc(title)} · вопрос ${n + 1} из ${qs.length} · верно: ${score}</span>
+      ${n ? '<button class="small" id="restart">Начать заново</button>' : ''}</div>
       <div class="bar"><i style="width:${n / qs.length * 100}%"></i></div>
       <h2 class="question">${esc(item.q)}</h2>
       <div class="opts">${shuffle(item.options).map(o => `<button class="opt">${esc(o)}</button>`).join('')}</div><div id="next"></div></div>`;
+    document.getElementById('restart')?.addEventListener('click', () => {
+      if (!confirm('Сбросить прогресс и начать заново?')) return;
+      setProgress(pkey, null); n = 0; score = 0; wrong.length = 0; qs = shuffle(qs); show();
+    });
     const btns = [...app.querySelectorAll('.opt')];
     btns.forEach(b => b.onclick = () => {
       const ok = b.textContent === item.correct;
       if (ok) score++; else { b.classList.add('bad'); wrong.push({ q: item.q, yours: b.textContent, correct: item.correct, item }); }
       btns.forEach(x => { x.disabled = true; if (x.textContent === item.correct) x.classList.add('ok'); });
+      // ответ засчитан — при перезагрузке продолжим со следующего вопроса
+      setProgress(pkey, { title, qs, n: n + 1, score, wrong });
       const next = document.createElement('button');
       next.className = 'primary';
       next.textContent = n + 1 === qs.length ? 'Результат' : 'Далее →';
