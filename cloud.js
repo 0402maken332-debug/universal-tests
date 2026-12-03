@@ -1,6 +1,13 @@
 // Связь с Firebase: вход, синхронизация личных данных, общая база тестов.
 // Конфиг веб-приложения Firebase — не секрет: доступ к данным защищают правила из firestore.rules.
-const config = null; // ← сюда вставить firebaseConfig из консоли Firebase
+const config = {
+  apiKey: 'AIzaSyDCWyeul9KlKyHX5ERIR0Jx77SMNx7WtpY',
+  authDomain: 'universal-tests.firebaseapp.com',
+  projectId: 'universal-tests',
+  storageBucket: 'universal-tests.firebasestorage.app',
+  messagingSenderId: '429746757629',
+  appId: '1:429746757629:web:fe3bc18c4e0df07b4dc394',
+};
 
 export const enabled = !!config;
 

@@ -7,7 +7,8 @@ service cloud.firestore {
 
     // Личные данные (свои тесты, результаты, ошибки, прогресс) — видит и меняет только владелец
     match /users/{uid}/kv/{key} {
-      allow read, write: if signedIn() && request.auth.uid == uid
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if signedIn() && request.auth.uid == uid
         && key in ['myTests', 'results', 'mistakes', 'progress'];
     }
 
