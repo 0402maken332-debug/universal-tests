@@ -25,6 +25,18 @@ function normalize(data) {
   });
 }
 
+// Переход по адресу; если адрес тот же, hashchange не сработает — тогда рисуем сами.
+const go = h => { if (decodeURIComponent(location.hash.slice(1)) === h) route(); else location.hash = h; };
+// Ошибки хранятся по id теста: { title, list: [{ q, yours, correct, item }] }
+const saveMistakes = (id, title, list) => {
+  const m = store.get('mistakes', {});
+  if (list.length) m[id] = { title, list }; else delete m[id];
+  store.set('mistakes', m);
+};
+const reviewHtml = list => list.length ? `<ol class="review">${list.map(w => `<li><div class="rq">${esc(w.q)}</div>
+  <div class="ra bad">Ваш ответ: ${esc(w.yours)}</div><div class="ra ok">Правильно: ${esc(w.correct)}</div></li>`).join('')}</ol>`
+  : '<div class="empty">Ошибок нет — все ответы верные.</div>';
+
 let shared = [];
 async function loadShared() {
   try { shared = await (await fetch('tests/index.json')).json(); } catch { shared = []; }
@@ -33,10 +45,11 @@ async function loadShared() {
 function home() {
   const mine = store.get('myTests', []);
   const results = store.get('results', {});
+  const mistakes = store.get('mistakes', {});
   const res = id => results[id] ? ` · последний: <b>${results[id].score}/${results[id].total}</b>` : '';
   const card = (t, id, extra = '') => `<li class="card"><div class="t">${esc(t.title)}</div>
     <div class="muted">${t.count ?? '?'} вопр.${res(id)}</div>
-    <div class="actions"><button class="primary" data-run="${esc(id)}">Пройти</button>${extra}</div></li>`;
+    <div class="actions"><button class="primary" data-run="${esc(id)}">Пройти</button>${mistakes[id] ? `<button data-mis="${esc(id)}">Ошибки (${mistakes[id].list.length})</button>` : ''}${extra}</div></li>`;
   app.innerHTML = `
     <h1>Тесты</h1>
     <div class="toolbar"><button class="primary" id="upload">Загрузить тест (.json)</button><input type="file" accept=".json,application/json" hidden id="file">
@@ -61,12 +74,21 @@ function home() {
   };
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
     if (!confirm('Удалить тест?')) return;
-    mine.splice(+b.dataset.del, 1); store.set('myTests', mine); home();
+    const i = +b.dataset.del;
+    mine.splice(i, 1); store.set('myTests', mine);
+    // id своих тестов — это индекс, поэтому сдвигаем сохранённые результаты и ошибки
+    for (const key of ['results', 'mistakes']) {
+      const o = store.get(key, {});
+      for (let j = i; j <= mine.length; j++) { if (o['my:' + (j + 1)]) o['my:' + j] = o['my:' + (j + 1)]; else delete o['my:' + j]; }
+      store.set(key, o);
+    }
+    home();
   });
-  app.querySelectorAll('[data-run]').forEach(b => b.onclick = () => { location.hash = 'run/' + encodeURIComponent(b.dataset.run); });
+  app.querySelectorAll('[data-run]').forEach(b => b.onclick = () => go('run/' + b.dataset.run));
+  app.querySelectorAll('[data-mis]').forEach(b => b.onclick = () => go('mistakes/' + b.dataset.mis));
 }
 
-// retry = { title, items } — пройти заново только ошибки, без загрузки и без записи результата
+// retry = { title, items } — пройти заново только ошибки, без загрузки и без записи счёта
 async function run(id, retry) {
   let title, raw;
   if (retry) { title = retry.title; var qs = shuffle(retry.items); }
@@ -90,17 +112,16 @@ async function run(id, retry) {
         results[id] = { score, total: qs.length, date: new Date().toISOString() };
         store.set('results', results);
       }
+      // после полного теста — его ошибки; после прохода по ошибкам — то, что осталось неверным
+      saveMistakes(id, title, wrong.map(w => ({ q: w.q, yours: w.yours, correct: w.correct, item: w.item })));
       app.innerHTML = `<div class="result"><div class="muted">${esc(title)}${retry ? ' · только ошибки' : ''}</div>
         <div class="score">${score}/${qs.length}</div><div>${Math.round(score / qs.length * 100)}% правильных ответов</div>
         <div class="toolbar">${wrong.length ? `<button class="primary" id="retry">Пройти заново только ошибки (${wrong.length})</button>` : ''}
         <button class="${wrong.length ? '' : 'primary'}" id="again">${retry ? 'Весь тест заново' : 'Ещё раз'}</button><button id="back">К списку</button></div></div>
-        <h2>Работа над ошибками</h2>
-        ${wrong.length ? `<ol class="review">${wrong.map(w => `<li><div class="rq">${esc(w.q)}</div>
-          <div class="ra bad">Ваш ответ: ${esc(w.yours)}</div><div class="ra ok">Правильно: ${esc(w.correct)}</div></li>`).join('')}</ol>`
-        : '<div class="empty">Ошибок нет — все ответы верные.</div>'}`;
-      document.getElementById('again').onclick = () => run(id);
-      if (wrong.length) document.getElementById('retry').onclick = () => { run(id, { title, items: wrong.map(w => w.item) }); scrollTo(0, 0); };
-      document.getElementById('back').onclick = () => { location.hash = ''; };
+        <h2>Работа над ошибками</h2>${reviewHtml(wrong)}`;
+      document.getElementById('again').onclick = () => go('run/' + id);
+      if (wrong.length) document.getElementById('retry').onclick = () => go('retry/' + id);
+      document.getElementById('back').onclick = () => go('');
       return;
     }
     const item = qs[n];
@@ -128,6 +149,16 @@ async function route() {
   scrollTo(0, 0);
   if (h === 'docs') app.innerHTML = `<div class="docs">${document.getElementById('docs-tpl').innerHTML}</div>`;
   else if (h.startsWith('run/')) await run(h.slice(4));
+  else if (h.startsWith('retry/') || h.startsWith('mistakes/')) {
+    const id = h.slice(h.indexOf('/') + 1), m = store.get('mistakes', {})[id];
+    if (!m) return go('');
+    if (h.startsWith('retry/')) return run(id, { title: m.title, items: m.list.map(w => w.item) });
+    app.innerHTML = `<h1>${esc(m.title)}</h1><p class="muted">Сохранённые ошибки: ${m.list.length}</p>
+      <div class="toolbar"><button class="primary" id="retry">Пройти заново только ошибки (${m.list.length})</button><button id="back">К списку</button></div>
+      <h2>Работа над ошибками</h2>${reviewHtml(m.list)}`;
+    document.getElementById('retry').onclick = () => go('retry/' + id);
+    document.getElementById('back').onclick = () => go('');
+  }
   else home();
 }
 window.onhashchange = route;
