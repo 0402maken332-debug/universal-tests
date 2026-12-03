@@ -80,6 +80,7 @@ async function run(id) {
   } catch (e) { app.innerHTML = `<p class="err">Не удалось открыть тест: ${esc(e.message)}</p><a href="#">← назад</a>`; return; }
 
   let n = 0, score = 0;
+  const wrong = [];
   const show = () => {
     if (n === qs.length) {
       const results = store.get('results', {});
@@ -87,7 +88,11 @@ async function run(id) {
       store.set('results', results);
       app.innerHTML = `<div class="result"><div class="muted">${esc(title)}</div>
         <div class="score">${score}/${qs.length}</div><div>${Math.round(score / qs.length * 100)}% правильных ответов</div>
-        <div class="toolbar"><button class="primary" id="again">Ещё раз</button><button id="back">К списку</button></div></div>`;
+        <div class="toolbar"><button class="primary" id="again">Ещё раз</button><button id="back">К списку</button></div></div>
+        <h2>Работа над ошибками</h2>
+        ${wrong.length ? `<ol class="review">${wrong.map(w => `<li><div class="rq">${esc(w.q)}</div>
+          <div class="ra bad">Ваш ответ: ${esc(w.yours)}</div><div class="ra ok">Правильно: ${esc(w.correct)}</div></li>`).join('')}</ol>`
+        : '<div class="empty">Ошибок нет — все ответы верные.</div>'}`;
       document.getElementById('again').onclick = () => run(id);
       document.getElementById('back').onclick = () => { location.hash = ''; };
       return;
@@ -100,7 +105,7 @@ async function run(id) {
     const btns = [...app.querySelectorAll('.opt')];
     btns.forEach(b => b.onclick = () => {
       const ok = b.textContent === item.correct;
-      if (ok) score++; else b.classList.add('bad');
+      if (ok) score++; else { b.classList.add('bad'); wrong.push({ q: item.q, yours: b.textContent, correct: item.correct }); }
       btns.forEach(x => { x.disabled = true; if (x.textContent === item.correct) x.classList.add('ok'); });
       const next = document.createElement('button');
       next.className = 'primary';
