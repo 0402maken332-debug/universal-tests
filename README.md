@@ -1,5 +1,7 @@
 # Universal Tests
 
+Сайт: https://0402maken332-debug.github.io/universal-tests/
+
 Простой сайт для прохождения тестов из JSON. Работает на GitHub Pages и не требует бэкенда.
 
 - Вопросы и варианты ответов каждый раз перемешиваются.
