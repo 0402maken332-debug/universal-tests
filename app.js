@@ -6,6 +6,8 @@ const store = {
 const app = document.getElementById('app');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+// Перемешивает вопросы и варианты один раз на прохождение — порядок сохраняется вместе с прогрессом
+const deal = items => shuffle(items).map(x => ({ ...x, options: shuffle(x.options) }));
 
 // Приводит JSON к виду [{q, options: [текст], correct: текст}]; бросает ошибку с понятным текстом.
 function normalize(data) {
@@ -99,7 +101,7 @@ async function run(id, retry) {
   const saved = store.get('progress', {})[pkey];
   let title, raw, qs;
   if (saved) ({ title, qs } = saved);
-  else if (retry) { title = retry.title; qs = shuffle(retry.items); }
+  else if (retry) { title = retry.title; qs = deal(retry.items); }
   else try {
     if (id.startsWith('my:')) ({ title, questions: raw } = store.get('myTests', [])[+id.slice(3)]);
     else {
@@ -108,7 +110,7 @@ async function run(id, retry) {
       raw = await (await fetch('tests/' + file)).json();
       title = shared.find(t => t.file === file)?.title || raw.title || file;
     }
-    qs = shuffle(normalize(raw));
+    qs = deal(normalize(raw));
   } catch (e) { app.innerHTML = `<p class="err">Не удалось открыть тест: ${esc(e.message)}</p><a href="#">← назад</a>`; return; }
 
   let n = saved?.n ?? 0, score = saved?.score ?? 0;
@@ -139,10 +141,10 @@ async function run(id, retry) {
       ${n ? '<button class="small" id="restart">Начать заново</button>' : ''}</div>
       <div class="bar"><i style="width:${n / qs.length * 100}%"></i></div>
       <h2 class="question">${esc(item.q)}</h2>
-      <div class="opts">${shuffle(item.options).map(o => `<button class="opt">${esc(o)}</button>`).join('')}</div><div id="next"></div></div>`;
+      <div class="opts">${item.options.map(o => `<button class="opt">${esc(o)}</button>`).join('')}</div><div id="next"></div></div>`;
     document.getElementById('restart')?.addEventListener('click', () => {
       if (!confirm('Сбросить прогресс и начать заново?')) return;
-      setProgress(pkey, null); n = 0; score = 0; wrong.length = 0; qs = shuffle(qs); show();
+      setProgress(pkey, null); n = 0; score = 0; wrong.length = 0; qs = deal(qs); show();
     });
     const btns = [...app.querySelectorAll('.opt')];
     btns.forEach(b => b.onclick = () => {
