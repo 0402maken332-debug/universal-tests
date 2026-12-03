@@ -1,8 +1,79 @@
 // Хранилище: localStorage, а не cookies — у cookies лимит ~4 КБ, тесты туда не помещаются.
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { alert('Не удалось сохранить в браузере'); } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { alert('Не удалось сохранить в браузере'); } queueSync(k); },
 };
+
+// ---------- Firebase (необязательно: без конфига в cloud.js сайт работает только с localStorage) ----------
+const SYNC_KEYS = ['myTests', 'results', 'mistakes', 'progress'];
+let cloud = null, user = null, admin = false, cloudTests = null; // cloudTests: null — ещё грузится
+const dirty = new Set(); let flushTimer;
+function queueSync(k) {
+  if (!user || !SYNC_KEYS.includes(k)) return;
+  dirty.add(k); clearTimeout(flushTimer); flushTimer = setTimeout(flush, 1000);
+}
+function flush() {
+  if (!user) return Promise.resolve();
+  const jobs = [...dirty].map(k => cloud.push(user.uid, k, store.get(k, null)).catch(e => console.warn('sync', k, e)));
+  dirty.clear();
+  return Promise.all(jobs);
+}
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+
+// id своих тестов — это индекс в myTests; сдвигает ключи my:i → my:(i+delta) начиная с from
+function shiftMy(from, delta, count) {
+  for (const [key, pre] of [['results', ''], ['mistakes', ''], ['progress', 'run/'], ['progress', 'retry/']]) {
+    const o = store.get(key, {}), k = j => pre + 'my:' + j, moved = {};
+    for (const [name, v] of Object.entries(o)) {
+      const m = name.startsWith(pre + 'my:') && +name.slice(pre.length + 3);
+      if (m === false || m < from) continue;
+      delete o[name];
+      if (m + delta >= from && m + delta < count) moved[k(m + delta)] = v;
+    }
+    store.set(key, Object.assign(o, moved));
+  }
+}
+
+async function onAuth(u) {
+  user = u; admin = u ? await cloud.isAdmin(u.uid) : false;
+  const owner = localStorage.getItem('owner');
+  if (u) {
+    try {
+      const remote = await cloud.pullAll(u.uid);
+      if (owner === u.uid) {
+        // это устройство уже привязано к аккаунту — облако главнее
+        for (const k of SYNC_KEYS) remote[k] == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(remote[k]));
+      } else {
+        // первый вход на этом устройстве: добавляем то, что было без аккаунта, к данным из облака
+        const rTests = remote.myTests || [], lTests = store.get('myTests', []);
+        if (rTests.length) shiftMy(0, rTests.length, rTests.length + lTests.length);
+        localStorage.setItem('myTests', JSON.stringify([...rTests, ...lTests]));
+        for (const k of ['results', 'mistakes', 'progress']) localStorage.setItem(k, JSON.stringify({ ...store.get(k, {}), ...(remote[k] || {}) }));
+        localStorage.setItem('owner', u.uid);
+        SYNC_KEYS.forEach(k => dirty.add(k)); flush();
+      }
+    } catch (e) { console.warn('pull', e); }
+  } else if (owner) {
+    // вышли из аккаунта — его данные остаются в облаке, а с устройства убираем
+    SYNC_KEYS.forEach(k => localStorage.removeItem(k)); localStorage.removeItem('owner');
+  }
+  const acct = document.getElementById('acct');
+  acct.hidden = false; acct.textContent = u ? (u.displayName || 'Аккаунт') : 'Войти';
+  rerenderIdle();
+}
+// Перерисовать страницу, если человек не проходит тест прямо сейчас
+const rerenderIdle = () => { if (!/^#(run|retry)\//.test(location.hash)) route(); };
+async function loadCloudTests() {
+  try { cloudTests = await cloud.listTests(); } catch (e) { console.warn(e); cloudTests = []; }
+  rerenderIdle();
+}
+const authErr = e => ({
+  'auth/invalid-credential': 'Неверная почта или пароль', 'auth/wrong-password': 'Неверная почта или пароль',
+  'auth/user-not-found': 'Пользователь не найден', 'auth/invalid-email': 'Некорректная почта',
+  'auth/email-already-in-use': 'Эта почта уже зарегистрирована', 'auth/weak-password': 'Пароль должен быть не короче 6 символов',
+  'auth/missing-password': 'Введите пароль', 'auth/too-many-requests': 'Слишком много попыток, попробуйте позже',
+  'auth/network-request-failed': 'Нет связи с сервером',
+}[e.code] || e.message);
 const app = document.getElementById('app');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -52,10 +123,11 @@ function home() {
   const results = store.get('results', {});
   const mistakes = store.get('mistakes', {});
   const progress = store.get('progress', {});
+  const all = [...shared, ...(cloudTests || [])];
   const runLabel = id => { const p = progress['run/' + id]; return p ? `Продолжить (${p.n}/${p.qs.length})` : 'Пройти'; };
   const res = id => results[id] ? ` · последний: <b>${results[id].score}/${results[id].total}</b>` : '';
   const card = (t, id, extra = '') => `<li class="card"><div class="t">${esc(t.title)}</div>
-    <div class="muted">${t.count ?? '?'} вопр.${res(id)}</div>
+    <div class="muted">${t.count ?? '?'} вопр.${t.authorName ? ` · автор: ${esc(t.authorName)}` : ''}${res(id)}</div>
     <div class="actions"><button class="primary" data-run="${esc(id)}">${runLabel(id)}</button>${mistakes[id] ? `<button data-mis="${esc(id)}">Ошибки (${mistakes[id].list.length})</button>` : ''}${extra}</div></li>`;
   app.innerHTML = `
     <h1>Тесты</h1>
@@ -63,9 +135,15 @@ function home() {
     <a href="#docs">Формат файла</a></div>
     <p id="msg" class="err"></p>
     <h2>Мои тесты</h2>
-    ${mine.length ? `<ul class="grid">${mine.map((t, i) => card({ ...t, count: t.questions.length }, 'my:' + i, `<button data-del="${i}" aria-label="Удалить тест">✕</button>`)).join('')}</ul>` : '<div class="empty">Пока нет. Загрузите свой JSON.</div>'}
+    ${mine.length ? `<ul class="grid">${mine.map((t, i) => card({ ...t, count: t.questions.length }, 'my:' + i,
+      `${user ? `<button data-pub="${i}">Опубликовать</button>` : ''}<button data-del="${i}" aria-label="Удалить тест">✕</button>`)).join('')}</ul>` : '<div class="empty">Пока нет. Загрузите свой JSON.</div>'}
     <h2>Общая база</h2>
-    ${shared.length ? `<ul class="grid">${shared.map(t => card(t, 'db:' + t.file)).join('')}</ul>` : '<div class="empty">Не удалось загрузить список.</div>'}`;
+    ${cloud && !user ? '<p class="muted"><a href="#login">Войдите</a>, чтобы публиковать свои тесты в общую базу и синхронизировать прогресс.</p>' : ''}
+    ${all.length ? `<ul class="grid">${all.map(t => t.id
+      ? card(t, 'fb:' + t.id, user && (t.authorUid === user.uid || admin) ? `<button data-unpub="${esc(t.id)}" aria-label="Удалить из общей базы">✕</button>` : '')
+      : card(t, 'db:' + t.file)).join('')}</ul>` : ''}
+    ${cloud && cloudTests === null ? '<p class="muted">Загружаю тесты пользователей…</p>' : ''}
+    ${!all.length && !(cloud && cloudTests === null) ? '<div class="empty">Не удалось загрузить список.</div>' : ''}`;
 
   document.getElementById('upload').onclick = () => document.getElementById('file').click();
 
@@ -83,13 +161,26 @@ function home() {
     if (!confirm('Удалить тест?')) return;
     const i = +b.dataset.del;
     mine.splice(i, 1); store.set('myTests', mine);
-    // id своих тестов — это индекс, поэтому сдвигаем сохранённые результаты и ошибки
-    for (const [key, pre] of [['results', ''], ['mistakes', ''], ['progress', 'run/'], ['progress', 'retry/']]) {
-      const o = store.get(key, {}), k = j => pre + 'my:' + j;
-      for (let j = i; j <= mine.length; j++) { if (o[k(j + 1)]) o[k(j)] = o[k(j + 1)]; else delete o[k(j)]; }
-      store.set(key, o);
-    }
+    shiftMy(i, -1, mine.length); // сдвигаем сохранённые результаты, ошибки и прогресс
     home();
+  });
+  app.querySelectorAll('[data-pub]').forEach(b => b.onclick = async () => {
+    const t = mine[+b.dataset.pub], msg = document.getElementById('msg');
+    if (!user.emailVerified) { alert('Сначала подтвердите почту — ссылка в письме. Затем нажмите «Я подтвердил» на странице аккаунта.'); return go('login'); }
+    if (!confirm(`Опубликовать «${t.title}» в общую базу? Его увидят все посетители сайта.`)) return;
+    b.disabled = true;
+    try {
+      normalize(t.questions);
+      if (JSON.stringify(t.questions).length > 900000) throw new Error('тест слишком большой (больше ~900 КБ)');
+      await cloud.publish(user, t.title.slice(0, 200), t.questions);
+      await loadCloudTests();
+    } catch (e) { b.disabled = false; msg.textContent = 'Не удалось опубликовать: ' + (e.code === 'permission-denied' ? 'нет прав (подтверждена ли почта?)' : e.message); }
+  });
+  app.querySelectorAll('[data-unpub]').forEach(b => b.onclick = async () => {
+    if (!confirm('Удалить тест из общей базы для всех?')) return;
+    b.disabled = true;
+    try { await cloud.removeTest(b.dataset.unpub); await loadCloudTests(); }
+    catch (e) { b.disabled = false; document.getElementById('msg').textContent = 'Не удалось удалить: ' + e.message; }
   });
   app.querySelectorAll('[data-run]').forEach(b => b.onclick = () => go('run/' + b.dataset.run));
   app.querySelectorAll('[data-mis]').forEach(b => b.onclick = () => go('mistakes/' + b.dataset.mis));
@@ -104,7 +195,12 @@ async function run(id, retry) {
   else if (retry) { title = retry.title; qs = deal(retry.items); }
   else try {
     if (id.startsWith('my:')) ({ title, questions: raw } = store.get('myTests', [])[+id.slice(3)]);
-    else {
+    else if (id.startsWith('fb:')) {
+      const m = await cloudP;
+      if (!m) throw new Error('общая база недоступна');
+      raw = await m.getTest(id.slice(3));
+      title = cloudTests?.find(t => t.id === id.slice(3))?.title || 'Тест';
+    } else {
       const file = id.slice(3);
       if (!/^[\w.-]+\.json$/.test(file)) throw new Error('bad file');
       raw = await (await fetch('tests/' + file)).json();
@@ -163,10 +259,57 @@ async function run(id, retry) {
   show();
 }
 
+function accountPage(mode = 'in') {
+  if (!cloud) { app.innerHTML = '<p class="muted">Загрузка…</p>'; cloudP.then(m => m || go('')); return; }
+  if (user) {
+    app.innerHTML = `<div class="docs"><h1>Аккаунт</h1>
+      <p><b>${esc(user.displayName || 'Без имени')}</b><br>${esc(user.email)} · ${user.emailVerified ? 'почта подтверждена' : '<span class="err">почта не подтверждена</span>'}</p>
+      ${user.emailVerified ? '' : `<p>Мы отправили письмо со ссылкой на ${esc(user.email)}. Подтвердите почту, чтобы публиковать тесты в общую базу.</p>
+        <div class="toolbar"><button class="primary" id="check">Я подтвердил</button><button id="resend">Отправить письмо ещё раз</button></div>`}
+      <p class="muted">Свои тесты, результаты, ошибки и прогресс синхронизируются между всеми устройствами, где вы вошли.</p>
+      ${admin ? '<p>Вы администратор: можете удалять любые тесты из общей базы.</p>' : ''}
+      <p class="muted">Ваш ID: <code>${esc(user.uid)}</code></p>
+      <p id="authMsg"></p><button id="logout">Выйти</button></div>`;
+    document.getElementById('logout').onclick = async () => { await flush(); await cloud.signOut(); go(''); };
+    const msg = document.getElementById('authMsg');
+    document.getElementById('resend')?.addEventListener('click', async () => {
+      try { await cloud.resendVerification(); msg.textContent = 'Письмо отправлено.'; } catch (e) { msg.textContent = authErr(e); }
+    });
+    document.getElementById('check')?.addEventListener('click', async () => {
+      user = await cloud.refreshUser();
+      if (user.emailVerified) accountPage(); else msg.textContent = 'Почта ещё не подтверждена. Откройте ссылку из письма (проверьте «Спам»).';
+    });
+    return;
+  }
+  const M = { in: ['Вход', 'Войти'], up: ['Регистрация', 'Зарегистрироваться'], reset: ['Сброс пароля', 'Отправить письмо'] }[mode];
+  app.innerHTML = `<div class="docs auth"><h1>${M[0]}</h1>
+    <form id="authForm">
+      ${mode === 'up' ? '<label>Имя <span class="muted">(видно другим как автор тестов)</span><input name="name" required maxlength="60" autocomplete="nickname"></label>' : ''}
+      <label>Почта<input name="email" type="email" required autocomplete="email"></label>
+      ${mode !== 'reset' ? `<label>Пароль<input name="pw" type="password" required minlength="6" autocomplete="${mode === 'up' ? 'new-password' : 'current-password'}"></label>` : ''}
+      <button class="primary" type="submit">${M[1]}</button>
+      <p id="authMsg" class="err"></p>
+    </form>
+    <p>${mode !== 'in' ? '<a href="#login">Уже есть аккаунт? Войти</a>' : '<a href="#login/up">Нет аккаунта? Регистрация</a> · <a href="#login/reset">Забыли пароль?</a>'}</p></div>`;
+  const form = document.getElementById('authForm'), msg = document.getElementById('authMsg');
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form)), btn = form.querySelector('button');
+    btn.disabled = true; msg.textContent = '';
+    try {
+      if (mode === 'in') await cloud.signIn(f.email, f.pw);
+      else if (mode === 'up') { user = await cloud.signUp(f.name.trim(), f.email, f.pw); document.getElementById('acct').textContent = user.displayName; }
+      else { await cloud.resetPassword(f.email); msg.className = ''; msg.textContent = 'Если такой аккаунт есть, письмо для сброса пароля уже отправлено.'; btn.disabled = false; return; }
+      go('login'); // onAuth перерисует страницу аккаунта
+    } catch (err) { msg.textContent = authErr(err); btn.disabled = false; }
+  };
+}
+
 async function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   scrollTo(0, 0);
-  if (h === 'docs') app.innerHTML = `<div class="docs">${document.getElementById('docs-tpl').innerHTML}</div>`;
+  if (h === 'login' || h.startsWith('login/')) accountPage(h.slice(6) || 'in');
+  else if (h === 'docs') app.innerHTML = `<div class="docs">${document.getElementById('docs-tpl').innerHTML}</div>`;
   else if (h.startsWith('run/')) await run(h.slice(4));
   else if (h.startsWith('retry/') || h.startsWith('mistakes/')) {
     const id = h.slice(h.indexOf('/') + 1), m = store.get('mistakes', {})[id];
@@ -182,3 +325,11 @@ async function route() {
 }
 window.onhashchange = route;
 loadShared().then(route);
+// Firebase грузится после первой отрисовки, чтобы не тормозить открытие сайта
+const cloudP = import('./cloud.js').then(m => m.enabled ? m : null).catch(e => { console.warn('cloud', e); return null; });
+cloudP.then(m => {
+  if (!m) return;
+  cloud = m;
+  m.onUser(onAuth);
+  loadCloudTests();
+});

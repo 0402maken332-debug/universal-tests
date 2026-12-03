@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function verified() { return signedIn() && request.auth.token.email_verified == true; }
+    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+
+    // Личные данные (свои тесты, результаты, ошибки, прогресс) — видит и меняет только владелец
+    match /users/{uid}/kv/{key} {
+      allow read, write: if signedIn() && request.auth.uid == uid
+        && key in ['myTests', 'results', 'mistakes', 'progress'];
+    }
+
+    // Админы назначаются вручную в консоли Firebase: документ admins/<UID пользователя>
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Общая база: карточка теста для списка
+    match /tests/{id} {
+      allow read: if true;
+      allow create: if verified()
+        && request.resource.data.keys().hasOnly(['title', 'count', 'authorUid', 'authorName', 'createdAt'])
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 200
+        && request.resource.data.authorName is string && request.resource.data.authorName.size() <= 60
+        && request.resource.data.count is int && request.resource.data.count > 0
+        && request.resource.data.createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/testData/$(id));
+      allow delete: if signedIn() && (resource.data.authorUid == request.auth.uid || isAdmin());
+    }
+
+    // Общая база: вопросы теста (создаются и удаляются вместе с карточкой)
+    match /testData/{id} {
+      allow read: if true;
+      allow create: if verified()
+        && request.resource.data.keys().hasOnly(['json'])
+        && request.resource.data.json is string && request.resource.data.json.size() <= 900000
+        && getAfter(/databases/$(database)/documents/tests/$(id)).data.authorUid == request.auth.uid;
+      allow delete: if signedIn()
+        && (get(/databases/$(database)/documents/tests/$(id)).data.authorUid == request.auth.uid || isAdmin());
+    }
+  }
+}
