@@ -41,12 +41,15 @@ button.small { padding: 6px 12px; min-height: 36px; }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 
-/* Список тестов — сетка карточек на всю ширину */
-.grid { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
-.card { display: flex; flex-direction: column; gap: 6px; padding: 18px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
-.card .t { font-weight: 600; font-size: 1.05rem; overflow-wrap: anywhere; }
-.card .actions { display: flex; gap: 8px; margin-top: auto; padding-top: 10px; }
-.card .actions .primary { flex: 1; }
+/* Список тестов — вертикальный список строк на всю ширину */
+.grid { list-style: none; padding: 0; margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.card { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "t a" "m a"; column-gap: 16px; align-items: center; padding: 14px 18px; }
+.card + .card { border-top: 1px solid var(--line); }
+.card:hover { background: color-mix(in srgb, var(--accent-soft) 50%, transparent); }
+.card .t { grid-area: t; font-weight: 600; font-size: 1.05rem; overflow-wrap: anywhere; }
+.card .muted { grid-area: m; }
+.card .actions { grid-area: a; display: flex; gap: 8px; }
+.card .actions .primary { min-width: 120px; }
 .empty { padding: 24px; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--muted); text-align: center; }
 
 /* Прохождение */
@@ -79,6 +82,9 @@ code { font-size: .9em; }
   header #home::before { font-size: .9rem; margin: 0; }
   nav a { padding: 6px 10px; font-size: .95rem; }
   .toolbar > button { flex: 1; }
+  .card { grid-template-columns: 1fr; grid-template-areas: "t" "m" "a"; row-gap: 4px; }
+  .card .actions { padding-top: 8px; }
+  .card .actions .primary { flex: 1; }
   #next button { width: 100%; }
   .result .toolbar > * { flex: 1 1 100%; }
 }

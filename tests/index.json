@@ -1,4 +1,3 @@
 [
-  { "title": "Столицы мира", "file": "capitals.json", "count": 5 },
-  { "title": "Простая математика", "file": "math.json", "count": 4 }
+  { "title": "Философия — экзаменационные тесты", "file": "philosophy.json", "count": 198 }
 ]
